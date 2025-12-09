@@ -2,6 +2,8 @@ package com.example.adela.controllers;
 
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,11 +24,15 @@ import com.example.adela.dto.EstudianteDTO;
 import com.example.adela.entities.Estudiante;
 import com.example.adela.entities.UsuarioEstado;
 import com.example.adela.repositories.EstudianteRepository;
+import com.example.adela.security.JwtUtil;
 
 @RestController
 @RequestMapping("/ms-auth/estudiantes")
 public class EstudianteController {
-    
+	
+    @Autowired
+    private JwtUtil jwtUtil;
+
     @Autowired
     private EstudianteRepository estudianteRepository;
         
@@ -54,15 +60,12 @@ public class EstudianteController {
         List<Estudiante> resultado = new LinkedList<>();
 
         for (EstudianteCrearDTO dto : estudiantesDto) {
-            // Buscar si el estudiante ya existe por email
             Optional<Estudiante> existenteOpt = estudianteRepository.findByEmail(dto.getEmail());
 
             Estudiante estudiante;
             if (existenteOpt.isPresent()) {
-                // Si ya existe, lo usamos directamente (sin modificarlo)
                 estudiante = existenteOpt.get();
             } else {
-                // Si no existe, se crea una "cáscara" (incompleta)
                 estudiante = new Estudiante();
                 estudiante.setEmail(dto.getEmail());
                 estudiante.setNombre(dto.getNombre());
@@ -73,7 +76,6 @@ public class EstudianteController {
             resultado.add(estudiante);
         }
 
-        // Convertir a DTOs
         List<EstudianteDTO> dtos = resultado.stream()
                 .map(EstudianteDTO::from)
                 .toList();
@@ -81,11 +83,9 @@ public class EstudianteController {
         return ResponseEntity.ok(dtos);
     }
 
-
     @PutMapping
     @PreAuthorize("hasRole('ESTUDIANTE') or hasRole('ESTUDIANTE_INCOMPLETO')")
     public ResponseEntity<?> actualizarEstudiante(@RequestBody EstudianteDTO estudianteDTO) {
-        // Validar formato de correo electrónico
         Estudiante estud = (Estudiante) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         
         String email = estud.getEmail();
@@ -104,18 +104,39 @@ public class EstudianteController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body("Estudiante presenta errores en los siguientes campos: " + errores.toString());
         }
+        
         Optional<Estudiante> estudianteOptional = estudianteRepository.findById(email);
         if (!estudianteOptional.isPresent()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Estudiante no encontrado con el correo: " + email);
         }
         
         Estudiante estudianteExistente = estudianteOptional.get();
+        
+        // Verificar si el usuario estaba incompleto ANTES de actualizar
+        boolean eraIncompleto = estudianteExistente.getEstado() == UsuarioEstado.INCOMPLETA;
+        
+        // Actualizar datos
         estudianteExistente.setCodigo(estudianteDTO.getCodigo());
         estudianteExistente.setGenero(estudianteDTO.getGenero());
         estudianteExistente.setFecha_nacimiento(estudianteDTO.getFechaNacimiento());
         estudianteExistente.setEstado(UsuarioEstado.ACTIVA);
         
-        return ResponseEntity.ok(estudianteRepository.save(estudianteExistente));
+        Estudiante estudianteActualizado = estudianteRepository.save(estudianteExistente);
+        
+        // Si era incompleto, generar nuevo token
+        if (eraIncompleto) {
+            String nuevoToken = jwtUtil.generateToken(estudianteActualizado);
+            
+            Map<String, Object> response = new HashMap<>();
+            response.put("estudiante", estudianteActualizado);
+            response.put("token", nuevoToken);
+            response.put("requiereReautenticacion", true);
+            
+            return ResponseEntity.ok(response);
+        }
+        
+        // Si ya era completo, solo devolver el estudiante
+        return ResponseEntity.ok(estudianteActualizado);
     }
     
 }
